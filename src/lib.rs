@@ -1,3 +1,5 @@
+pub mod download;
+
 use anyhow::{Context, Result, anyhow};
 use hickory_resolver::{
     TokioResolver,
@@ -257,6 +259,23 @@ pub fn default_client() -> Client {
 pub fn default_client_builder() -> ClientBuilder {
     let config = get_doh_config();
     build_client_builder_for_config(&config, get_github_doh())
+}
+
+/// Capture a request's GitHub routing choice without changing the global switch.
+/// A user-configured global DoH resolver still takes precedence.
+pub fn github_client_builder(github_doh: bool) -> ClientBuilder {
+    build_client_builder_for_config(&get_doh_config(), github_doh)
+}
+
+/// Range offsets must refer to the bytes written to disk, even if an upstream
+/// ignores Accept-Encoding: identity. Keep Content-Encoding visible to callers.
+pub fn download_client_builder() -> ClientBuilder {
+    default_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
 }
 
 /// 始终对 GitHub 域名走 DoH 的独立客户端构造器（用于对「GitHub DoH」选项单独测速，不受全局开关影响）。
