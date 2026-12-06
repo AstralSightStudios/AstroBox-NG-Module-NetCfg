@@ -25,12 +25,16 @@ pub const DOH_CONFIG_STORAGE_KEY: &str = "network_doh_cfg";
 
 const ALIDNS_DOH_URL: &str = "https://dns.alidns.com/dns-query";
 const DNSPOD_DOH_URL: &str = "https://doh.pub/dns-query";
+const CLOUDFLARE_DOH_URL: &str = "https://cloudflare-dns.com/dns-query";
+const GOOGLE_DOH_URL: &str = "https://dns.google/dns-query";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DohProvider {
     Alidns,
     Dnspod,
+    Cloudflare,
+    Google,
     Custom,
 }
 
@@ -178,6 +182,12 @@ impl DohConfig {
             }
             DohProvider::Dnspod => {
                 Url::parse(DNSPOD_DOH_URL).expect("static DNSPod DoH URL is valid")
+            }
+            DohProvider::Cloudflare => {
+                Url::parse(CLOUDFLARE_DOH_URL).expect("static Cloudflare DoH URL is valid")
+            }
+            DohProvider::Google => {
+                Url::parse(GOOGLE_DOH_URL).expect("static Google DoH URL is valid")
             }
             DohProvider::Custom => {
                 Url::parse(self.custom_url.trim()).context("invalid custom DoH provider URL")?
