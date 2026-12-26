@@ -3,9 +3,8 @@ pub mod download;
 use anyhow::{Context, Result, anyhow};
 use hickory_resolver::{
     TokioResolver,
-    config::{LookupIpStrategy, NameServerConfig, ResolverConfig},
-    name_server::TokioConnectionProvider,
-    proto::xfer::Protocol,
+    config::{ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolverConfig},
+    net::runtime::TokioRuntimeProvider,
 };
 use reqwest::{
     Client, ClientBuilder, NoProxy, Proxy,
@@ -15,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     net::{IpAddr, SocketAddr, ToSocketAddrs},
-    sync::{LazyLock, RwLock},
+    sync::{Arc, LazyLock, RwLock},
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use sysproxy::Sysproxy;
@@ -74,11 +73,11 @@ impl DohDnsResolver {
         let endpoint = config.endpoint_url()?;
         let resolver_config = build_resolver_config(&endpoint)?;
         let mut builder =
-            TokioResolver::builder_with_config(resolver_config, TokioConnectionProvider::default());
+            TokioResolver::builder_with_config(resolver_config, TokioRuntimeProvider::default());
         builder.options_mut().ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
 
         Ok(Self {
-            resolver: builder.build(),
+            resolver: builder.build().map_err(|err| anyhow!("failed to build DoH resolver: {err}"))?,
         })
     }
 }
@@ -329,7 +328,7 @@ fn build_client_builder_for_config(config: &DohConfig, github_doh: bool) -> Clie
     // 全局 DoH 优先：开启时所有域名走 DoH（GitHub 自然覆盖）。
     if config.enabled {
         match DohDnsResolver::new(config) {
-            Ok(resolver) => return builder.dns_resolver2(resolver),
+            Ok(resolver) => return builder.dns_resolver(resolver),
             Err(err) => {
                 log::warn!(
                     "[netcfg] failed to construct DoH resolver, fallback to system DNS: {:?}",
@@ -342,7 +341,7 @@ fn build_client_builder_for_config(config: &DohConfig, github_doh: bool) -> Clie
 
     // 仅 GitHub DoH：GitHub 域名走 DoH，其余走系统解析。
     if github_doh {
-        return builder.dns_resolver2(GithubDohResolver::new());
+        return builder.dns_resolver(GithubDohResolver::new());
     }
 
     builder
@@ -357,16 +356,20 @@ fn build_resolver_config(endpoint: &Url) -> Result<ResolverConfig> {
     let endpoint_path = build_http_endpoint(endpoint);
     let ips = resolve_provider_ips(&host, port)?;
 
-    let mut config = ResolverConfig::new();
-    for ip in ips {
-        let mut name_server = NameServerConfig::new(SocketAddr::new(ip, port), Protocol::Https);
-        name_server.tls_dns_name = Some(host.clone());
-        name_server.http_endpoint = Some(endpoint_path.clone());
-        name_server.trust_negative_responses = true;
-        config.add_name_server(name_server);
-    }
+    let server_name: Arc<str> = Arc::from(host.as_str());
+    let path: Arc<str> = Arc::from(endpoint_path.as_str());
+    let name_servers = ips
+        .into_iter()
+        .map(|ip| {
+            let mut conn = ConnectionConfig::https(server_name.clone(), Some(path.clone()));
+            conn.port = port;
+            let mut name_server = NameServerConfig::new(ip, true, vec![conn]);
+            name_server.trust_negative_responses = true;
+            name_server
+        })
+        .collect();
 
-    Ok(config)
+    Ok(ResolverConfig::from_name_servers(name_servers))
 }
 
 fn build_http_endpoint(endpoint: &Url) -> String {
