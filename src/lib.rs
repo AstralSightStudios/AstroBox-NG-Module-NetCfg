@@ -267,13 +267,13 @@ pub fn default_client() -> Client {
 
 pub fn default_client_builder() -> ClientBuilder {
     let config = get_doh_config();
-    build_client_builder_for_config(&config, get_github_doh())
+    build_client_builder_for_config(&config, get_github_doh(), false)
 }
 
 /// Capture a request's GitHub routing choice without changing the global switch.
 /// A user-configured global DoH resolver still takes precedence.
 pub fn github_client_builder(github_doh: bool) -> ClientBuilder {
-    build_client_builder_for_config(&get_doh_config(), github_doh)
+    build_client_builder_for_config(&get_doh_config(), github_doh, false)
 }
 
 /// Range offsets must refer to the bytes written to disk, even if an upstream
@@ -289,7 +289,7 @@ pub fn download_client_builder() -> ClientBuilder {
 
 /// 始终对 GitHub 域名走 DoH 的独立客户端构造器（用于对「GitHub DoH」选项单独测速，不受全局开关影响）。
 pub fn github_doh_client_builder() -> ClientBuilder {
-    build_client_builder_for_config(&DohConfig::default(), true)
+    build_client_builder_for_config(&DohConfig::default(), true, false)
 }
 
 /// 始终对 GitHub 域名走 DoH 的独立客户端。
@@ -299,18 +299,55 @@ pub fn github_doh_client() -> Client {
         .expect("failed to build GitHub DoH client")
 }
 
+#[cfg(target_os = "android")]
+pub fn android_webpki_tls_config() -> rustls::ClientConfig {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("failed to configure default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+pub fn default_client_builder_with_insecure(insecure: bool) -> ClientBuilder {
+    let config = get_doh_config();
+    let github_doh = get_github_doh();
+    build_client_builder_for_config(&config, github_doh, insecure)
+}
+
+pub fn github_client_builder_with_insecure(github_doh: bool, insecure: bool) -> ClientBuilder {
+    let config = get_doh_config();
+    build_client_builder_for_config(&config, github_doh, insecure)
+}
+
 fn build_client_for_config(config: &DohConfig, github_doh: bool) -> Client {
-    build_client_builder_for_config(config, github_doh)
+    build_client_builder_for_config(config, github_doh, false)
         .build()
         .expect("failed to build default reqwest client")
 }
 
-fn build_client_builder_for_config(config: &DohConfig, github_doh: bool) -> ClientBuilder {
+fn build_client_builder_for_config(
+    config: &DohConfig,
+    github_doh: bool,
+    insecure: bool,
+) -> ClientBuilder {
     // 不设总超时（大文件下载可能持续很久），但连接和读停滞必须有上限，
     // 否则被墙/劫持的连接会让请求无限挂起。
     let mut builder = Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .read_timeout(std::time::Duration::from_secs(60));
+
+    if insecure {
+        builder = builder.danger_accept_invalid_certs(true);
+    } else {
+        // reqwest 0.13 默认的 rustls 后端启用了 rustls-platform-verifier，
+        // 在未接入其 Android JNI 桥接组件时会直接 panic。Android 侧改用内置 webpki-roots。
+        #[cfg(target_os = "android")]
+        {
+            builder = builder.use_preconfigured_tls(android_webpki_tls_config());
+        }
+    }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
