@@ -221,6 +221,9 @@ pub fn set_doh_config(config: DohConfig) -> Result<()> {
         let mut guard = CURRENT_DOH_CONFIG
             .write()
             .expect("DoH config lock poisoned");
+        if *guard == normalized {
+            return Ok(());
+        }
         *guard = normalized.clone();
     }
 
@@ -303,11 +306,13 @@ pub fn github_doh_client() -> Client {
 pub fn android_webpki_tls_config() -> rustls::ClientConfig {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+    let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
         .with_safe_default_protocol_versions()
         .expect("failed to configure default TLS versions")
         .with_root_certificates(roots)
-        .with_no_client_auth()
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config
 }
 
 pub fn default_client_builder_with_insecure(insecure: bool) -> ClientBuilder {
@@ -333,10 +338,13 @@ fn build_client_builder_for_config(
     insecure: bool,
 ) -> ClientBuilder {
     // 不设总超时（大文件下载可能持续很久），但连接和读停滞必须有上限，
-    // 否则被墙/劫持的连接会让请求无限挂起。
+    // 否则被墙/劫持的连接会让请求无限挂起。开启连接池复用与 TCP Keep-Alive 减少握手开销。
     let mut builder = Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
-        .read_timeout(std::time::Duration::from_secs(60));
+        .read_timeout(std::time::Duration::from_secs(60))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .pool_max_idle_per_host(12)
+        .tcp_keepalive(std::time::Duration::from_secs(30));
 
     if insecure {
         builder = builder.danger_accept_invalid_certs(true);
